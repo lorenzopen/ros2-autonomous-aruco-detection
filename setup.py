@@ -17,7 +17,7 @@ setup(
         (os.path.join('share', package_name, 'urdf'), glob(os.path.join('urdf', '*.*'))),      
         (os.path.join('share', package_name, 'worlds'), glob(os.path.join('worlds', '*.sdf'))),
         (os.path.join('share', package_name, 'meshes'), glob(os.path.join('meshes', '*.*'))),
-        (os.path.join('share', package_name, 'rviz'), glob('rviz/*.rviz')),
+        (os.path.join('share', package_name, 'rviz'), glob(os.path.join('rviz', '*.rviz'))),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -33,6 +33,7 @@ setup(
     entry_points={
         'console_scripts': [
             'detect_aruco_node = assignment1.detect_aruco_node:main',
+            #'detect_sphere = assignment1.detect_sphere:main',
         ],
     },
 )
