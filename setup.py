@@ -32,8 +32,9 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'detect_aruco_node = assignment1.detect_aruco_node:main',
+            #'detect_aruco_node = assignment1.detect_aruco_node:main',
             #'detect_sphere = assignment1.detect_sphere:main',
+            'exam_detect_aruco_node = assignment1.exam_detect_aruco_node:main',
         ],
     },
 )

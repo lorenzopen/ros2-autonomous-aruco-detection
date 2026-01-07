@@ -27,7 +27,7 @@ def generate_launch_description():
     )
 
     world_arg = DeclareLaunchArgument(
-        'world', default_value='aruco_world.sdf',
+        'world', default_value='exam_world.sdf',
         description='Name of the Gazebo world file to load'
     )
 
@@ -157,7 +157,7 @@ def generate_launch_description():
     
     detect_aruco_node = Node(
         package='assignment1',
-        executable='detect_aruco_node',
+        executable='exam_detect_aruco_node',
         prefix=['xterm -e '],
         output='screen'
     )
