@@ -1,115 +1,167 @@
-# Experimental Robotics Laboratory – Assignment 1
+# ROS 2 Autonomous ArUco Marker Detection & Visual Centering
 
 ## Overview
-This package has been developed for the *Experimental Robotics Laboratory* course  
-(Master’s Degree in Robotics Engineering, University of Genoa).
 
-It implements a ROS2 node that enables a mobile robot to autonomously:
+A ROS 2 mobile robot package that enables a robot equipped with a monocular camera to autonomously detect, track, and visually center ArUco markers in **ascending ID order**.
 
-1. Rotate 360° to detect all ArUco markers in the environment.  
-2. Keep track of the IDs and angular positions of the markers.  
-3. Move toward the marker with the **lowest ID**.  
-4. Center the marker in the camera image, annotate it and publish the result.  
-5. Repeat the behavior for all remaining markers in **ascending ID order**.
+The robot executes the following autonomous pipeline:
 
-It contains two robot models:
-- mogi_bot.urdf – a 2-wheel differential-drive robot
-- mogi_bot_4wheels.urdf – a 4-wheel robot using mecanum wheels
+1. Perform a full **360° in-place rotation** to scan the environment and detect all visible ArUco markers (`DICT_ARUCO_ORIGINAL`).
+2. Record each detected marker's ID and approximate angular bearing from odometry.
+3. Select markers sequentially in **ascending ID order**, starting from the lowest ID.
+4. Rotate toward each target marker, horizontally center it in the camera frame using a proportional controller, draw an enclosing circle and ID label, and publish the annotated frame on `/aruco_centered_image`.
+5. Repeat until every detected marker has been processed, then stop safely.
 
-The 4-wheel model uses a different motion plugin (mecanum-drive) instead of the standard diff-drive used in the 2-wheel version.
-Additionally, an odometry publisher was integrated into the 4-wheel model to compensate for known odometry issues with the mecanum plugin in ROS2 Humble.
-To switch between the robots, simply change the model_arg parameter inside spawn_robot_aruco.launch.py to either model name.
-
-Moreover, it was also tested on a physical ROSBot, successfully obtaining the desired behaviour. The implementation, which can be found on branch "rosbot", was slightly modified to get a more robust solution to the real world environment and conditions.
-
-The package was originally tested using **ROS2 Humble** on **Ubuntu 22.04**, but it can be easily adapted to other ROS2 distributions.
+Originally developed and tested on **ROS 2 Humble** (Ubuntu 22.04) with Gazebo Sim, and validated on a **physical Husarion ROSbot**.
 
 ---
 
-### World
-The file `aruco_world.sdf` defines an environment containing **five ArUco markers**.
+## Robot Models
 
-### Marker Generation
-Markers are generated using the package:
+Two URDF/Gazebo robot descriptions are included in `urdf/`:
 
-https://github.com/SaxionMechatronics/ros2-gazebo-aruco
+| Model | Kinematics | Gazebo Motion Plugin | Notes |
+| --- | --- | --- | --- |
+| `mogi_bot.urdf` | 2-wheel differential drive | Standard `diff-drive` | Default model equipped with an RGB camera sensor |
+| `mogi_bot_4wheels.urdf` | 4-wheel mecanum drive | `mecanum-drive` | Integrates a custom odometry publisher to compensate for known odometry issues with the mecanum plugin in ROS 2 Humble |
 
-Run:
+To switch between models, override the `model` launch argument (or edit `model_arg` in `launch/spawn_robot_aruco.launch.py`):
+
+```bash
+ros2 launch assignment1 spawn_robot_aruco.launch.py model:=mogi_bot_4wheels.urdf
+```
+
+---
+
+## Architecture & FSM
+
+### Core Node: `detect_aruco_node`
+
+Implemented in `assignment1/detect_aruco_node.py`, `detect_aruco_node` runs a three-state finite state machine (FSM) at 10 Hz:
+
+```text
+rotating ──▶ centering ──▶ done
+```
+
+- **`rotating`**: Commands a constant yaw rate on `/cmd_vel`, integrates yaw from `/odom` over a full 360° sweep (with early exit once all 5 markers are found), and stores each marker's ID and approximate yaw angle.
+- **`centering`**: Iterates through the sorted marker IDs. If the active target is out of view, the node rotates along the shortest angular error using the recorded bearing. Once visible in `/camera/image/compressed`, a moving-average filter (`deque(maxlen=5)`) and clamped proportional controller align the marker's horizontal centroid to the image center within a pixel deadband over consecutive frames. Once centered, an annotated image (enclosing circle + `MarkerID = <id>`) is published on `/aruco_centered_image`, followed by a brief pause before advancing.
+- **`done`**: Publishes zero velocity and halts after all markers have been processed.
+
+### Extended Exam Variant: `exam_detect_aruco_node`
+
+Implemented in `assignment1/exam_detect_aruco_node.py` (registered in `setup.py`), this extended variant adds visual servoing approach and return phases to the FSM:
+
+```text
+rotating ──▶ centering ──▶ approaching ──▶ returning ──▶ done
+```
+
+After centering each marker, the robot drives forward using proportional linear and angular control until the marker reaches a target pixel height, publishes the annotated image on `/aruco_centered_image`, and reverses back to its pre-approach odometry position before moving on to the next marker ID.
+
+### ROS 2 Interfaces
+
+- **Subscribed Topics**: `/odom` (`nav_msgs/msg/Odometry`), `/camera/image/compressed` (`sensor_msgs/msg/CompressedImage`)
+- **Published Topics**: `/cmd_vel` (`geometry_msgs/msg/Twist`), `/aruco_centered_image` (`sensor_msgs/msg/Image`)
+
+---
+
+## Simulation & Physical ROSbot Validation
+
+### Gazebo Worlds & Marker Generation
+
+The `worlds/` directory provides two Gazebo Sim worlds:
+- `aruco_world.sdf` — environment containing **five ArUco marker boxes** arranged around the robot.
+- `exam_world.sdf` — default world loaded by `spawn_robot_aruco.launch.py`.
+
+ArUco textures were generated with [`SaxionMechatronics/ros2-gazebo-aruco`](https://github.com/SaxionMechatronics/ros2-gazebo-aruco) configured for `DICT_ARUCO_ORIGINAL`:
 
 ```bash
 ros2 run ros2_aruco aruco_generate_marker
 ```
 
-Before generating the markers, minor modifications were applied to ensure the use of
-DICT_ARUCO_ORIGINAL.
+Each generated 6-face cube texture replaces the texture of the `aruco_box` model (`gz-world/aruco_box`). To recreate or customize a world in Gazebo:
 
-The generated marker (a cube with 6 faces) replaces the texture of the aruco_box model
-from the same repository (gz-world/aruco_box).
-
-### Adding Markers in Gazebo
-
-1. Launch an empty world:
-```bash
-gz sim empty.sdf
-```
-2. Add 5 ArUco boxes using the Resource Spawner.
-3. Place the boxes in a circle, each rotated so a different marker faces the robot at the center.
-4. Save the world and place it inside the package’s worlds/ directory.
-5. Ensure your Gazebo model path is set correctly in your .bashrc.
-
-### Robot
-
-The simulated robot used is the mogi_bot (as introduced in the course).
-
-A standard camera sensor is used for image acquisition.
+1. Launch an empty world with `gz sim empty.sdf`.
+2. Spawn 5 `aruco_box` models using the Resource Spawner and arrange them in a circle with distinct marker faces oriented toward the center.
+3. Save the `.sdf` file inside `worlds/` and ensure your Gazebo model/resource path is properly configured in `.bashrc`.
 
 ### Launch File
 
-A custom launch file is provided to:
-- Load the aruco_world.sdf world.
-- Spawn the mogi_bot at the center of the 5 aruco boxes.
-- Initialize all required ROS2 interfaces for the simulation.
+`launch/spawn_robot_aruco.launch.py` handles the full simulation stack:
+- Loads the selected Gazebo Sim world (`world:=aruco_world.sdf` or `world:=exam_world.sdf`).
+- Spawns `mogi_bot` (2-wheel or 4-wheel) via `robot_state_publisher` and `ros_gz_sim`.
+- Starts `ros_gz_bridge` (`/clock`, `/cmd_vel`, `/odom`, `/joint_states`, `/tf`, `/camera/camera_info`), `ros_gz_image` (`/camera/image`), and RViz 2.
 
-Launch file location:
-assignment1/launch/spawn_robot_aruco.launch.py
+### Real-World ROSbot Deployment (`rosbot` branch)
 
-### Node: detect_aruco_node
-This ROS2 node autonomously detects and processes ArUco markers using a simple finite state machine (FSM) with three states: rotating → centering → done.
+The package was also deployed and validated on a **physical ROSbot**, reproducing the full scan, ascending-ID selection, and visual centering behavior under real lighting and odometry conditions. The hardware-adapted configuration (originally maintained on the `rosbot` branch) incorporates minor tuning adjustments for robustness in real-world environments.
 
-The node first performs a 360° rotation to detect all markers and record their approximate angles. It then processes them in ascending ID order: for each marker, it rotates to bring it into view, uses a proportional controller to horizontally center it in the camera image, and publishes an annotated image on /aruco_centered_image. 
+---
 
-After all markers are centered and published, the node stops.
+## Demo Videos
 
-## Demo videos
-### Simulation
+### Gazebo Simulation
+
 https://github.com/user-attachments/assets/0d2db3d4-ed0b-4b45-ab71-1c68f5bfad79
 
-### ROSbot
+### Physical ROSbot
+
 https://github.com/user-attachments/assets/d2fc025d-0b7e-4faf-9c57-9905e7488a49
 
 https://github.com/user-attachments/assets/50043d18-ff26-487b-8ceb-12a889978c09
 
-## Installation
-- Clone the package inside your ROS2 workspace src folder:
+---
+
+## Installation & Usage
+
+### Installation
+
+1. Clone the repository into your ROS 2 workspace `src/` directory:
+
 ```bash
 cd ~/ros2_ws/src/
-git clone https://github.com/paololais/ERL_assignment1.git
+git clone https://github.com/lorenzopen/ros2-autonomous-aruco-detection.git
 ```
 
-- Build the package and source:
+2. Build the workspace and source the overlay:
+
 ```bash
 cd ~/ros2_ws
 colcon build
 source install/local_setup.bash
 ```
 
-## Usage
-- Launch the Gazebo simulation and Rviz:
+### Running the Simulation
+
+1. Launch Gazebo Sim, the ROS–Gazebo bridges, and RViz 2:
+
 ```bash
 ros2 launch assignment1 spawn_robot_aruco.launch.py
 ```
 
-- Run the node:
+Optional arguments let you select the world or robot model:
+
 ```bash
+ros2 launch assignment1 spawn_robot_aruco.launch.py world:=aruco_world.sdf model:=mogi_bot.urdf
+```
+
+2. In a second sourced terminal, run the ArUco detection node:
+
+```bash
+# Default exam node (scan, center, approach, return)
+ros2 run assignment1 exam_detect_aruco_node
+
+# Core centering node (uncomment its entry point in setup.py and rebuild to run via ros2 run)
 ros2 run assignment1 detect_aruco_node
 ```
+
+---
+
+## Course & Credits
+
+Developed for the **Experimental Robotics Laboratory** course, **MSc in Robotics Engineering**, **University of Genoa**.
+
+**Group Members:**
+- Paolo Laishram
+- Giorgio Marmolino
+- Alessandro Vercellino
+- Lorenzo Penna
